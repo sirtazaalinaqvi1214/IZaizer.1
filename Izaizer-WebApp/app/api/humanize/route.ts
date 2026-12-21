@@ -23,7 +23,7 @@ ${research}
 
 TEXT TO EDIT:
 ${text}`;
-    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.75, maxOutputTokens: 8192 } }), signal: AbortSignal.timeout(55000) });
     const data = await response.json();
     if (!response.ok) return NextResponse.json({ error: data?.error?.message || "Gemini request failed. Check your API key and model setting." }, { status: 502 });
