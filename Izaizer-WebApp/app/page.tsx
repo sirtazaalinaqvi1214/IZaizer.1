@@ -1,10 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, ChevronDown, Clipboard, FileText, Gauge, Info, LoaderCircle, RefreshCw, ScanSearch, ShieldCheck, Sparkles, WandSparkles } from "lucide-react";
+import { analyzeText, type Detection } from "@/lib/detect";
 
 type Mode = "humanize" | "detect";
-type Detection = { score: number; label: string; summary: string; signals: { name: string; score: number; level: string; evidence: string }[]; caveat: string };
 const examples = [
   "In today's fast-paced world, it is important to note that effective communication plays a crucial role in achieving success. Furthermore, leveraging the right strategies can help individuals streamline their workflow and deliver comprehensive results.",
   "I started using a new workflow last month. It saved me time, but the setup took longer than I expected. I kept one part and changed the rest."
@@ -22,17 +22,41 @@ export default function Home() {
   const count = useMemo(() => input.trim() ? input.trim().split(/\s+/).length : 0, [input]);
   const outCount = useMemo(() => output.trim() ? output.trim().split(/\s+/).length : 0, [output]);
 
-  function changeMode(next: Mode) { setMode(next); setOutput(""); setDetection(null); setError(""); }
+  const request = useRef<AbortController | null>(null);
+
+  function reset() { request.current?.abort(); request.current = null; setLoading(false); setOutput(""); setDetection(null); setError(""); }
+  function changeMode(next: Mode) { reset(); setMode(next); }
   async function run() {
     if (!input.trim()) { setError("Paste some text first."); return; }
     if (count < 20) { setError("Please enter at least 20 words for a useful result."); return; }
-    setLoading(true); setError(""); setOutput(""); setDetection(null);
+    if (input.length > 18000) { setError("Please keep the text under 18,000 characters."); return; }
+    reset();
+    if (mode === "detect") { setDetection(analyzeText(input)); return; }
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    let text = "";
     try {
-      const response = await fetch(mode === "humanize" ? "/api/humanize" : "/api/detect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mode === "humanize" ? { text: input, tone, strength } : { text: input }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Something went wrong. Please try again.");
-      if (mode === "humanize") setOutput(data.text); else setDetection(data);
-    } catch (e) { setError(e instanceof Error ? e.message : "Request failed."); } finally { setLoading(false); }
+      const response = await fetch("/api/humanize", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: input, tone, strength }), signal: controller.signal });
+      if (!response.ok || !response.body) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.error || "Something went wrong. Please try again.");
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (controller.signal.aborted) return;
+        text += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        setOutput(done ? text.trim() : text);
+        if (done) break;
+      }
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setError(text ? "The rewrite stopped before it finished. Please try again." : e instanceof Error ? e.message : "Request failed.");
+    } finally {
+      if (request.current === controller) { request.current = null; setLoading(false); }
+    }
   }
   async function copy(text: string) { if (!text) return; await navigator.clipboard.writeText(text); }
   const activeResult = mode === "humanize" ? Boolean(output) : Boolean(detection);
@@ -43,10 +67,10 @@ export default function Home() {
     <section className="workspace" id="workspace">
       <div className="workspace-head"><div><div className="section-kicker">THE WRITING STUDIO</div><h2>What are we working on?</h2></div><div className="mode-switch"><button className={mode === "humanize" ? "selected" : ""} onClick={() => changeMode("humanize")}><Sparkles size={15}/> Humanizer</button><button className={mode === "detect" ? "selected" : ""} onClick={() => changeMode("detect")}><ScanSearch size={15}/> AI detector</button></div></div>
       <div className="editor-grid">
-        <div className="panel input-panel"><div className="panel-head"><div><span className="step">01</span><strong>{mode === "humanize" ? "Your draft" : "Text to analyze"}</strong></div><button className="subtle-btn" onClick={() => {setInput(examples[0]);setOutput("");setDetection(null);setError("");}}>Try sample <ArrowRight size={13}/></button></div><textarea value={input} onChange={e => setInput(e.target.value)} placeholder="Paste your text here. Give us a paragraph, an essay, an email, or a first draft..."/><div className="panel-foot"><span><FileText size={13}/> {count} words</span><button onClick={() => {setInput("");setOutput("");setDetection(null);setError("");}}>Clear text</button></div></div>
+        <div className="panel input-panel"><div className="panel-head"><div><span className="step">01</span><strong>{mode === "humanize" ? "Your draft" : "Text to analyze"}</strong></div><button className="subtle-btn" onClick={() => {reset();setInput(examples[0]);}}>Try sample <ArrowRight size={13}/></button></div><textarea value={input} onChange={e => setInput(e.target.value)} placeholder="Paste your text here. Give us a paragraph, an essay, an email, or a first draft..."/><div className="panel-foot"><span><FileText size={13}/> {count} words</span><button onClick={() => {reset();setInput("");}}>Clear text</button></div></div>
         <div className="panel output-panel"><div className="panel-head"><div><span className="step">02</span><strong>{mode === "humanize" ? "Your humanized version" : "Analysis report"}</strong></div><span className="live-tag"><span/> LIVE WORKSPACE</span></div>
           {!activeResult && !loading && <div className="empty-state"><div className="empty-icon">{mode === "humanize" ? <WandSparkles size={23}/> : <Gauge size={23}/>}</div><strong>{mode === "humanize" ? "Your rewrite will appear here" : "Your writing report will appear here"}</strong><p>{mode === "humanize" ? "Choose a tone, set the rewrite strength, and let Izaizer work through your draft." : "Run an analysis to see stylistic signals, examples, and an overall assessment."}</p></div>}
-          {loading && <div className="loading-state"><LoaderCircle className="spin" size={27}/><strong>{mode === "humanize" ? "Working on your rewrite..." : "Reading your text..."}</strong><p>{mode === "humanize" ? "Keeping your meaning while changing the rhythm and voice." : "Checking writing patterns across nine signal groups."}</p></div>}
+          {loading && !output && <div className="loading-state"><LoaderCircle className="spin" size={27}/><strong>Working on your rewrite...</strong><p>Keeping your meaning while changing the rhythm and voice.</p></div>}
           {mode === "humanize" && output && <><div className="result-text">{output}</div><div className="result-meta"><span>{outCount} words</span><button className="copy-btn" onClick={() => copy(output)}><Clipboard size={14}/> Copy result</button></div></>}
           {mode === "detect" && detection && <div className="report"><div className="score-row"><div className="score-ring" style={{"--score": `${detection.score}%`} as React.CSSProperties}><div><b>{detection.score}</b><small>/ 100</small></div></div><div><span className="report-label">STYLE SIGNAL INDEX</span><h3>{detection.label}</h3><p>{detection.summary}</p></div></div><div className="signal-list">{detection.signals.map((s) => <div className="signal" key={s.name}><div className="signal-top"><strong>{s.name}</strong><span>{s.level}</span></div><div className="bar"><i style={{width: `${s.score}%`}}/></div><p>{s.evidence}</p></div>)}</div><div className="caveat"><Info size={15}/><p>{detection.caveat}</p></div><button className="copy-btn report-copy" onClick={() => copy([`Style signal index: ${detection.score}/100`,detection.label,detection.summary,...detection.signals.map(s=>`${s.name}: ${s.level} — ${s.evidence}`),detection.caveat].join("\n\n"))}><Clipboard size={14}/> Copy report</button></div>}
         </div>
