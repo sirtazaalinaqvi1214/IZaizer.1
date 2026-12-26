@@ -47,16 +47,18 @@ export function withoutEmDashes(text: string, source: string) {
 const plain = (text: string) => text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").toLowerCase();
 const numbers = (text: string) => (text.match(/\d[\d,.]*\d/g) ?? []).map((n) => n.replace(/,/g, ""));
 
-// True if a pass kept the source's quotations and numbers and did not lose most of the text.
-export function isFaithful(result: string, source: string) {
-  if (words(result).length < words(source).length * 0.5) return false;
+// Lists what a rewrite lost: quotations, numbers, a proper ending, or most of its length. Empty means it is safe.
+export function findMissing(result: string, source: string): string[] {
+  const missing: string[] = [];
+  if (words(result).length < words(source).length * 0.5) missing.push("most of the content; the text is far too short");
   // A reply that stops mid-sentence is not finished.
   const ended = /[.!?…。؟۔]['"”’)\]]*\s*$/;
-  if (ended.test(source) && !ended.test(result)) return false;
+  if (ended.test(source) && !ended.test(result)) missing.push("a finished last sentence");
   const text = plain(result);
   // Ignore final punctuation, which can move when a quotation sits elsewhere in a sentence.
   // Short quoted words are often scare quotes, so only real quotations are checked.
-  if (!quotes(source).filter((q) => words(q).length > 3).every((q) => text.includes(plain(q.slice(1, -1)).replace(/[.,!?]+$/, "")))) return false;
+  for (const q of quotes(source)) if (words(q).length > 3 && !text.includes(plain(q.slice(1, -1)).replace(/[.,!?]+$/, ""))) missing.push(`the exact quotation ${q}`);
   const kept = new Set(numbers(result));
-  return numbers(source).every((n) => kept.has(n));
+  for (const n of new Set(numbers(source))) if (!kept.has(n)) missing.push(`the number ${n}`);
+  return missing;
 }
