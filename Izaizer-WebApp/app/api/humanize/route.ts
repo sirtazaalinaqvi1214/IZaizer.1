@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { buildInput, EDITOR_PROMPT, FINAL_CHECK, getHumanizePrompt, STRENGTHS, TONES } from "@/lib/humanize-prompt";
+import { buildInput, EDITOR_PROMPT, FINAL_CHECK, getHumanizePrompt, POLISH_PROMPT, STRENGTH, TONES } from "@/lib/humanize-prompt";
+import { findHabits, withoutEmDashes } from "@/lib/polish";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
@@ -39,7 +40,7 @@ async function* readGemini(body: ReadableStream<Uint8Array>) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { text, tone, strength, details: rawDetails } = await req.json();
+    const { text, tone, details: rawDetails } = await req.json();
     const details = typeof rawDetails === "string" ? rawDetails.trim() : "";
     if (typeof text !== "string" || text.trim().split(/\s+/).length < 20) return NextResponse.json({ error: "Please provide at least 20 words." }, { status: 400 });
     if (text.length > 18000) return NextResponse.json({ error: "Please keep the text under 18,000 characters." }, { status: 400 });
@@ -52,7 +53,8 @@ export async function POST(req: NextRequest) {
     // Low thinking lets the model check its draft against the rules without a long wait.
     if (/^gemini-3/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: "low" };
 
-    const settings = `Tone: ${TONES.includes(tone) ? tone : "Natural"}\nRewrite strength: ${STRENGTHS[strength] ?? STRENGTHS.Balanced}`;
+    const settings = `Tone: ${TONES.includes(tone) ? tone : "Natural"}\nRewrite strength: ${STRENGTH}`;
+    const started = Date.now();
     const signal = AbortSignal.any([req.signal, AbortSignal.timeout(55000)]);
     const generate = async (system: string, input: string) => {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
@@ -68,20 +70,43 @@ export async function POST(req: NextRequest) {
       return readGemini(response.body);
     };
 
-    let chunks = await generate(`${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}`, buildInput(text, details));
-    if (strength === "Strong") {
-      let draft = "";
-      for await (const piece of chunks) draft += piece;
-      if (draft.trim()) chunks = await generate(`${EDITOR_PROMPT}\n\n${settings}`, buildInput(text, details, draft.trim()));
+    const collect = async (pieces: AsyncIterable<string>) => {
+      let all = "";
+      for await (const piece of pieces) all += piece;
+      return all.trim();
+    };
+
+    // Pass 1: rewrite.
+    let draft = await collect(await generate(`${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}`, buildInput(text, details)));
+    if (!draft) return NextResponse.json({ error: "The model returned an empty response. Please try again." }, { status: 502 });
+
+    // Long texts can use up the time limit. Only start another pass if one as slow as the first would still finish.
+    const passTime = (Date.now() - started) * 1.3;
+    const hasTime = () => Date.now() - started + passTime < 50000;
+
+    // Pass 2: edit against the source. If it fails, carry on with the draft we have.
+    if (hasTime()) {
+      try {
+        draft = (await collect(await generate(`${EDITOR_PROMPT}\n\n${settings}`, buildInput(text, details, draft)))) || draft;
+      } catch (error) { if (signal.aborted) throw error; }
     }
 
-    // Wait for the first piece of text, so early failures still return a normal JSON error.
-    const first = await chunks.next();
-    if (first.done) return NextResponse.json({ error: "The model returned an empty response. Please try again." }, { status: 502 });
+    // Pass 3: fix leftover habits. This is the pass the reader sees arrive.
+    const finished = draft;
+    async function* asIs() { yield finished; }
+    let chunks = withoutEmDashes(asIs(), text);
+    let first = await chunks.next();
+    if (hasTime()) {
+      try {
+        const polished = withoutEmDashes(await generate(`${POLISH_PROMPT}\n\n${settings}`, buildInput(text, details, draft, findHabits(draft, text))), text);
+        const start = await polished.next();
+        if (!start.done) { chunks = polished; first = start; }
+      } catch (error) { if (signal.aborted) throw error; }
+    }
 
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
-      start(controller) { controller.enqueue(encoder.encode(first.value)); },
+      start(controller) { controller.enqueue(encoder.encode(first.value ?? "")); },
       async pull(controller) {
         try {
           const next = await chunks.next();

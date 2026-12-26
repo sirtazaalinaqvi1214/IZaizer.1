@@ -3,7 +3,7 @@
 Izaizer is a web application with two writing tools: Humanizer and AI Text Analysis. It is built with Next.js and is deployable as a single project on Vercel.
 
 ## Features
-- Rewrite text with tone and strength controls using the guidance in `lib/humanize-skill.md` and `lib/humanize-prompt.ts`. The result streams in as it is written.
+- Rewrite text in three passes (rewrite, edit, final check) with a tone control, using the guidance in `lib/humanize-skill.md` and `lib/humanize-prompt.ts`. `lib/polish.ts` finds leftover habits for the last pass to fix.
 - Analyze stylistic signals across nine categories using the supplied AI-check framework in `lib/ai-check-skill.md`.
 - Responsive interface, copy actions, sample text, word count, and clear analysis caveats.
 - Gemini API key stays server-side.
@@ -18,7 +18,7 @@ Izaizer is a web application with two writing tools: Humanizer and AI Text Analy
 Import this repository as one Next.js project. Leave Root Directory as `./`, Framework Preset as Next.js, Build Command as `next build` (or default), and Output Directory blank/default. Add `GEMINI_API_KEY` and optionally `GEMINI_MODEL` in Project Settings → Environment Variables, then redeploy.
 
 ## API
-- `POST /api/humanize` with `{ text, tone, strength, details? }`. `details` holds true facts from the author. Strong runs a second editing pass. Streams the rewrite as plain text; errors are JSON.
+- `POST /api/humanize` with `{ text, tone, details? }`. `details` holds true facts from the author. Streams the final pass as plain text; errors are JSON.
 - `POST /api/detect` with `{ text }`
 
 ## Important limitation
