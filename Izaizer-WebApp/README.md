@@ -18,7 +18,7 @@ Izaizer is a web application with two writing tools: Humanizer and AI Text Analy
 Import this repository as one Next.js project. Leave Root Directory as `./`, Framework Preset as Next.js, Build Command as `next build` (or default), and Output Directory blank/default. Add `GEMINI_API_KEY` and optionally `GEMINI_MODEL` in Project Settings → Environment Variables, then redeploy.
 
 ## API
-- `POST /api/humanize` with `{ text, tone, details? }`. `details` holds true facts from the author. Streams the final pass as plain text; errors are JSON.
+- `POST /api/humanize` with `{ text, tone, details? }`. `details` holds true facts from the author. Returns the finished rewrite as plain text; errors are JSON.
 - `POST /api/detect` with `{ text }`
 
 ## Important limitation

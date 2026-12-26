@@ -37,20 +37,26 @@ export function findHabits(draft: string, source: string): string[] {
   return hits.slice(0, 40);
 }
 
-// Last safety net: turns any em dash the model still writes into a comma, as the text streams.
-export async function* withoutEmDashes(chunks: AsyncIterable<string>, source: string) {
+// Last safety net: turns any em dash the model still writes into a comma.
+export function withoutEmDashes(text: string, source: string) {
   // A quotation containing one must stay exact, so leave such text alone.
-  const keep = quotes(source).some((quote) => quote.includes("—"));
-  let held = "";
-  for await (const chunk of chunks) {
-    if (keep) { yield chunk; continue; }
-    const text = held + chunk;
-    // Hold back a trailing dash or space until the next chunk shows what follows it.
-    const tail = text.match(/[ —]+$/)?.[0] ?? "";
-    held = tail;
-    const ready = text.slice(0, text.length - tail.length).replace(/ *—+ */g, ", ");
-    if (ready) yield ready;
-  }
-  const rest = held.replace(/[ —]+/g, "");
-  if (rest) yield rest;
+  if (quotes(source).some((quote) => quote.includes("—"))) return text;
+  return text.replace(/ *—+ */g, ", ");
+}
+
+const plain = (text: string) => text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").toLowerCase();
+const numbers = (text: string) => (text.match(/\d[\d,.]*\d/g) ?? []).map((n) => n.replace(/,/g, ""));
+
+// True if a pass kept the source's quotations and numbers and did not lose most of the text.
+export function isFaithful(result: string, source: string) {
+  if (words(result).length < words(source).length * 0.5) return false;
+  // A reply that stops mid-sentence is not finished.
+  const ended = /[.!?…。؟۔]['"”’)\]]*\s*$/;
+  if (ended.test(source) && !ended.test(result)) return false;
+  const text = plain(result);
+  // Ignore final punctuation, which can move when a quotation sits elsewhere in a sentence.
+  // Short quoted words are often scare quotes, so only real quotations are checked.
+  if (!quotes(source).filter((q) => words(q).length > 3).every((q) => text.includes(plain(q.slice(1, -1)).replace(/[.,!?]+$/, "")))) return false;
+  const kept = new Set(numbers(result));
+  return numbers(source).every((n) => kept.has(n));
 }
