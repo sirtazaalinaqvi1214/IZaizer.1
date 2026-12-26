@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { buildInput, FINAL_CHECK, getHumanizePrompt, NOTES_PROMPT, POLISH_PROMPT, STRENGTH, TONES } from "@/lib/humanize-prompt";
+import { buildInput, EDITOR_PROMPT, FINAL_CHECK, getHumanizePrompt, POLISH_PROMPT, STRENGTH, TONES } from "@/lib/humanize-prompt";
 import { findHabits, findMissing, withoutEmDashes } from "@/lib/polish";
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -25,9 +25,7 @@ export async function POST(req: NextRequest) {
     if (!key) return NextResponse.json({ error: "The app is not connected to Gemini yet. Add GEMINI_API_KEY in your Vercel environment variables." }, { status: 503 });
 
     const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    const generationConfig: Record<string, unknown> = { maxOutputTokens: 16384 };
-    // Google advises leaving temperature at its default for Gemini 3 models.
-    if (!/^gemini-3/.test(model)) generationConfig.temperature = 0.9;
+    const generationConfig: Record<string, unknown> = { temperature: 0.75, maxOutputTokens: 8192 };
     // Low thinking lets the model check its draft against the rules without a long wait.
     if (/^gemini-3/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: "low" };
 
@@ -60,30 +58,32 @@ export async function POST(req: NextRequest) {
       return reply;
     };
 
-    // Pass 1: notes. Later passes work from these, never from the source, so they cannot copy its sentences.
-    const notes = await generate(NOTES_PROMPT, `SOURCE:\n${text}`);
-    // Pass 2: write the piece from the notes.
-    const writing = Date.now();
-    let draft = await generate(`${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}`, buildInput(notes, details));
-    const passTime = (Date.now() - writing) * 1.3;
-
-    // Pass 3: fix what the checks find. It runs once more if facts are still missing.
-    let issue = "";
+    // Pass 1: rewrite.
+    let draft = await generate(`${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}`, buildInput(text, details));
     let missing = findMissing(draft, text);
-    for (let round = 0; round === 0 || (round === 1 && missing.length); round++) {
-      // Long texts can use up the time limit, so only start if there is room to finish.
-      if (elapsed() + passTime > 52000) { issue = "time"; break; }
+    let issue = "";
+
+    // Long texts can use up the time limit. Only start another pass if one as slow as the first would still finish.
+    const passTime = elapsed() * 1.3;
+    // Runs an edit and keeps it only if it loses no facts and passes the given test.
+    const improve = async (system: string, problems: string[], better: (next: string) => boolean) => {
+      if (elapsed() + passTime > 52000) { issue = "time"; return; }
       try {
-        const problems = [...missing.map((m) => `- MISSING: ${m}`), ...findHabits(draft, text)];
-        const next = await generate(`${POLISH_PROMPT}\n\n${settings}`, buildInput(notes, details, draft, problems));
+        const next = await generate(`${system}\n\n${settings}`, buildInput(text, details, draft, problems));
         const lost = findMissing(next, text);
-        if (lost.length <= missing.length) { draft = next; missing = lost; } else issue = "facts";
+        if (lost.length < missing.length || (lost.length === missing.length && better(next))) { draft = next; missing = lost; }
       } catch (error) {
         if (req.signal.aborted) throw error;
         console.warn("Edit pass failed:", error instanceof Error ? error.message : error);
         issue = "gemini";
       }
-    }
+    };
+
+    // Pass 2: edit the whole piece.
+    await improve(EDITOR_PROMPT, [], () => true);
+    // Pass 3: repair what the checks find. Kept only if fewer problems are left. Skipped if there are none.
+    const habits = findHabits(draft, text);
+    if (habits.length || missing.length) await improve(POLISH_PROMPT, [...missing.map((m) => `- MISSING: ${m}`), ...habits], (next) => findHabits(next, text).length < habits.length);
     if (missing.length) issue = "missing";
 
     return new Response(withoutEmDashes(draft, text), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Issue": issue } });

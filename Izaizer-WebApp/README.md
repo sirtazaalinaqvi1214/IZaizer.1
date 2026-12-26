@@ -3,7 +3,7 @@
 Izaizer is a web application with two writing tools: Humanizer and AI Text Analysis. It is built with Next.js and is deployable as a single project on Vercel.
 
 ## Features
-- Rewrite text in three passes (notes, a fresh write-up, a check against the draft) with a tone control, using the guidance in `lib/humanize-skill.md` and `lib/humanize-prompt.ts`. `lib/polish.ts` finds leftover habits for the last pass to fix.
+- Rewrite text in three passes (rewrite, edit, final check) with a tone control, using the guidance in `lib/humanize-skill.md` and `lib/humanize-prompt.ts`. `lib/polish.ts` finds leftover habits for the last pass to fix.
 - Analyze stylistic signals across nine categories using the supplied AI-check framework in `lib/ai-check-skill.md`.
 - Responsive interface, copy actions, sample text, word count, and clear analysis caveats.
 - Gemini API key stays server-side.
