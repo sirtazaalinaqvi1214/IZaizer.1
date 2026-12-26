@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { HUMANIZE_PROMPT, STRENGTHS, TONES } from "@/lib/humanize-prompt";
+import { getHumanizePrompt, STRENGTHS, TONES } from "@/lib/humanize-prompt";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
@@ -45,15 +45,15 @@ export async function POST(req: NextRequest) {
 
     const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const generationConfig: Record<string, unknown> = { temperature: 0.75, maxOutputTokens: 8192 };
-    // Flash-Lite already defaults to minimal thinking. Other Gemini 3 models default higher, which adds delay.
-    if (/^gemini-3/.test(model) && !model.includes("flash-lite")) generationConfig.thinkingConfig = { thinkingLevel: "low" };
+    // Low thinking lets the model check its draft against the rules without a long wait.
+    if (/^gemini-3/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: "low" };
 
     const settings = `Tone: ${TONES.includes(tone) ? tone : "Natural"}\nRewrite strength: ${STRENGTHS[strength] ?? STRENGTHS.Balanced}`;
     const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: `${HUMANIZE_PROMPT}\n\n${settings}` }] },
+        systemInstruction: { parts: [{ text: `${await getHumanizePrompt()}\n\n${settings}` }] },
         contents: [{ role: "user", parts: [{ text }] }],
         generationConfig,
       }),
