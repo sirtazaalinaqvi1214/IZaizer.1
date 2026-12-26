@@ -47,6 +47,11 @@ export function withoutEmDashes(text: string, source: string) {
 const plain = (text: string) => text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").toLowerCase();
 const numbers = (text: string) => (text.match(/\d[\d,.]*\d/g) ?? []).map((n) => n.replace(/,/g, ""));
 
+// The model likes to split one paragraph into several. If the source is a single block, the result is too.
+export function matchParagraphs(text: string, source: string) {
+  return /\n/.test(source.trim()) ? text : text.replace(/\s*\n\s*/g, " ");
+}
+
 // Lists what a rewrite lost: quotations, numbers, a proper ending, or most of its length. Empty means it is safe.
 export function findMissing(result: string, source: string): string[] {
   const missing: string[] = [];

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildInput, EDITOR_PROMPT, FINAL_CHECK, getHumanizePrompt, POLISH_PROMPT, STRENGTH, TONES } from "@/lib/humanize-prompt";
-import { findHabits, findMissing, withoutEmDashes } from "@/lib/polish";
+import { findHabits, findMissing, matchParagraphs, withoutEmDashes } from "@/lib/polish";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
@@ -86,7 +86,7 @@ export async function POST(req: NextRequest) {
     if (habits.length || missing.length) await improve(POLISH_PROMPT, [...missing.map((m) => `- MISSING: ${m}`), ...habits], (next) => findHabits(next, text).length < habits.length);
     if (missing.length) issue = "missing";
 
-    return new Response(withoutEmDashes(draft, text), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Issue": issue } });
+    return new Response(withoutEmDashes(matchParagraphs(draft, text), text), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Issue": issue } });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to process the text." }, { status: error instanceof GeminiError ? 502 : 500 });
   }
