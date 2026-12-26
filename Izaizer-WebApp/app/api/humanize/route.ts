@@ -49,7 +49,9 @@ export async function POST(req: NextRequest) {
     if (!key) return NextResponse.json({ error: "The app is not connected to Gemini yet. Add GEMINI_API_KEY in your Vercel environment variables." }, { status: 503 });
 
     const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    const generationConfig: Record<string, unknown> = { temperature: 0.75, maxOutputTokens: 8192 };
+    const generationConfig: Record<string, unknown> = { maxOutputTokens: 8192 };
+    // Google advises leaving temperature at its default for Gemini 3 models.
+    if (!/^gemini-3/.test(model)) generationConfig.temperature = 0.9;
     // Low thinking lets the model check its draft against the rules without a long wait.
     if (/^gemini-3/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: "low" };
 
