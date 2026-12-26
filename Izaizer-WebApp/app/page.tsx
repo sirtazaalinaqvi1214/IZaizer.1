@@ -16,6 +16,7 @@ export default function Home() {
   const [output, setOutput] = useState("");
   const [tone, setTone] = useState("Natural");
   const [details, setDetails] = useState("");
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [detection, setDetection] = useState<Detection | null>(null);
@@ -24,7 +25,7 @@ export default function Home() {
 
   const request = useRef<AbortController | null>(null);
 
-  function reset() { request.current?.abort(); request.current = null; setLoading(false); setOutput(""); setDetection(null); setError(""); }
+  function reset() { request.current?.abort(); request.current = null; setLoading(false); setNotice(""); setOutput(""); setDetection(null); setError(""); }
   function changeMode(next: Mode) { reset(); setMode(next); }
   async function run() {
     if (!input.trim()) { setError("Paste some text first."); return; }
@@ -41,6 +42,11 @@ export default function Home() {
       if (!response.ok || !response.body) {
         const data = await response.json().catch(() => null);
         throw new Error(data?.error || "Something went wrong. Please try again.");
+      }
+      const passes = Number(response.headers.get("X-Passes") || 3);
+      if (passes < 3) {
+        const why: Record<string, string> = { time: "the text is long", facts: "an edit changed a fact and was thrown out", gemini: "Gemini was busy" };
+        setNotice(`${passes} of 3 passes used because ${why[response.headers.get("X-Pass-Issue") || ""] || "an edit failed"}. You can run it again.`);
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -71,7 +77,7 @@ export default function Home() {
         <div className="panel output-panel"><div className="panel-head"><div><span className="step">02</span><strong>{mode === "humanize" ? "Your humanized version" : "Analysis report"}</strong></div><span className="live-tag"><span/> LIVE WORKSPACE</span></div>
           {!activeResult && !loading && <div className="empty-state"><div className="empty-icon">{mode === "humanize" ? <WandSparkles size={23}/> : <Gauge size={23}/>}</div><strong>{mode === "humanize" ? "Your rewrite will appear here" : "Your writing report will appear here"}</strong><p>{mode === "humanize" ? "Choose a tone, add a real detail or two, and let Izaizer work through your draft." : "Run an analysis to see stylistic signals, examples, and an overall assessment."}</p></div>}
           {loading && !output && <div className="loading-state"><LoaderCircle className="spin" size={27}/><strong>Working on your rewrite...</strong><p>Three passes: rewrite, edit, then a final check. This takes a few seconds.</p></div>}
-          {mode === "humanize" && output && <><div className="result-text">{output}</div><div className="result-meta"><span>{outCount} words</span><button className="copy-btn" onClick={() => copy(output)}><Clipboard size={14}/> Copy result</button></div></>}
+          {mode === "humanize" && output && <><div className="result-text">{output}</div><div className="result-meta"><span>{outCount} words{notice && ` · ${notice}`}</span><button className="copy-btn" onClick={() => copy(output)}><Clipboard size={14}/> Copy result</button></div></>}
           {mode === "detect" && detection && <div className="report"><div className="score-row"><div className="score-ring" style={{"--score": `${detection.score}%`} as React.CSSProperties}><div><b>{detection.score}</b><small>/ 100</small></div></div><div><span className="report-label">STYLE SIGNAL INDEX</span><h3>{detection.label}</h3><p>{detection.summary}</p></div></div><div className="signal-list">{detection.signals.map((s) => <div className="signal" key={s.name}><div className="signal-top"><strong>{s.name}</strong><span>{s.level}</span></div><div className="bar"><i style={{width: `${s.score}%`}}/></div><p>{s.evidence}</p></div>)}</div><div className="caveat"><Info size={15}/><p>{detection.caveat}</p></div><button className="copy-btn report-copy" onClick={() => copy([`Style signal index: ${detection.score}/100`,detection.label,detection.summary,...detection.signals.map(s=>`${s.name}: ${s.level} — ${s.evidence}`),detection.caveat].join("\n\n"))}><Clipboard size={14}/> Copy report</button></div>}
         </div>
       </div>

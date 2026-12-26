@@ -6,43 +6,13 @@ export const maxDuration = 60;
 
 class GeminiError extends Error {}
 
-type GeminiChunk = {
+type GeminiReply = {
   candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
   promptFeedback?: { blockReason?: string };
+  error?: { message?: string };
 };
 
-// Reads a whole reply. Throws if it is blocked, cut short, or ends without Gemini saying it finished.
-async function readGemini(body: ReadableStream<Uint8Array>) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let all = "";
-  let finished = false;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.startsWith("data:")) continue;
-        const chunk: GeminiChunk = JSON.parse(line.slice(5));
-        const candidate = chunk.candidates?.[0];
-        const text = candidate?.content?.parts?.filter((p) => !p.thought).map((p) => p.text || "").join("");
-        if (text) all += text;
-        const reason = chunk.promptFeedback?.blockReason || candidate?.finishReason;
-        if (reason && reason !== "STOP") throw new GeminiError(`The model stopped early (${reason}).`);
-        if (reason) finished = true;
-      }
-      if (done) {
-        if (!finished) throw new GeminiError("The model's reply was cut off. Please try again.");
-        return all.trim();
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function POST(req: NextRequest) {
   try {
@@ -64,42 +34,56 @@ export async function POST(req: NextRequest) {
     const settings = `Tone: ${TONES.includes(tone) ? tone : "Natural"}\nRewrite strength: ${STRENGTH}`;
     const started = Date.now();
     const signal = AbortSignal.any([req.signal, AbortSignal.timeout(55000)]);
-    const generate = async (system: string, input: string) => {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+    const elapsed = () => Date.now() - started;
+    // Returns a whole reply. Throws if it is blocked, cut short or empty. Retries when Gemini is busy.
+    const generate = async (system: string, input: string, tries = 3): Promise<string> => {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: input }] }], generationConfig }),
         signal,
       });
-      if (!response.ok || !response.body) {
-        const data = await response.json().catch(() => null);
-        throw new GeminiError(data?.error?.message || "Gemini request failed. Check your API key and model setting.");
+      const data: GeminiReply | null = await response.json().catch(() => null);
+      if (!response.ok) {
+        const busy = response.status === 429 || response.status >= 500;
+        if (busy && tries > 1 && elapsed() < 35000) {
+          await wait((4 - tries) * 1500);
+          return generate(system, input, tries - 1);
+        }
+        throw new GeminiError(response.status === 429 ? "Gemini's usage limit was reached. Please try again in a minute." : data?.error?.message || "Gemini request failed. Check your API key and model setting.");
       }
-      return readGemini(response.body);
+      const candidate = data?.candidates?.[0];
+      const reason = data?.promptFeedback?.blockReason || candidate?.finishReason;
+      if (reason && reason !== "STOP") throw new GeminiError(`The model stopped early (${reason}).`);
+      const reply = candidate?.content?.parts?.filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
+      if (!reply) throw new GeminiError("The model returned an empty response. Please try again.");
+      return reply;
     };
 
-    // Pass 1: rewrite. A cut-off reply gets one more try.
-    const rewrite = async () => generate(`${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}`, buildInput(text, details));
-    let draft = await rewrite().catch((error) => {
-      if (signal.aborted || !String(error?.message).includes("cut off")) throw error;
-      return rewrite();
-    });
-    if (!draft) return NextResponse.json({ error: "The model returned an empty response. Please try again." }, { status: 502 });
+    // Pass 1: rewrite.
+    let draft = await generate(`${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}`, buildInput(text, details));
 
     // Long texts can use up the time limit. Only start another pass if one as slow as the first would still finish.
-    const passTime = (Date.now() - started) * 1.3;
-    // Takes a pass only if it finished and is faithful to the source. Otherwise the draft we have stands.
+    const passTime = elapsed() * 1.3;
+    let passes = 1;
+    let issue = "";
+    // Takes a pass only if it is faithful to the source. Otherwise the draft we have stands.
     const improve = async (system: string, problems: string[] = []) => {
-      if (Date.now() - started + passTime > 50000) return;
+      if (elapsed() + passTime > 50000) { issue ||= "time"; return; }
       try {
         const next = await generate(`${system}\n\n${settings}`, buildInput(text, details, draft, problems));
-        if (isFaithful(next, text) || (next && !isFaithful(draft, text) && next.length > draft.length * 0.6)) draft = next;
-      } catch (error) { if (req.signal.aborted) throw error; }
+        if (isFaithful(next, text) || (!isFaithful(draft, text) && next.length > draft.length * 0.6)) { draft = next; passes++; }
+        else issue ||= "facts";
+      } catch (error) {
+        if (req.signal.aborted) throw error;
+        console.warn("Edit pass failed:", error instanceof Error ? error.message : error);
+        issue ||= "gemini";
+      }
     };
     await improve(EDITOR_PROMPT); // Pass 2: edit against the source.
     await improve(POLISH_PROMPT, findHabits(draft, text)); // Pass 3: fix leftover habits.
 
-    return new Response(withoutEmDashes(draft, text), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    return new Response(withoutEmDashes(draft, text), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Passes": String(passes), "X-Pass-Issue": issue } });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to process the text." }, { status: error instanceof GeminiError ? 502 : 500 });
   }
