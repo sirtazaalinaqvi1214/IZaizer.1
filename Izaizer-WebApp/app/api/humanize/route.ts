@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getHumanizePrompt, STRENGTHS, TONES } from "@/lib/humanize-prompt";
+import { FINAL_CHECK, getHumanizePrompt, STRENGTHS, TONES } from "@/lib/humanize-prompt";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: `${await getHumanizePrompt()}\n\n${settings}` }] },
+        systemInstruction: { parts: [{ text: `${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}` }] },
         contents: [{ role: "user", parts: [{ text }] }],
         generationConfig,
       }),
