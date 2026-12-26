@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FINAL_CHECK, getHumanizePrompt, STRENGTHS, TONES } from "@/lib/humanize-prompt";
+import { buildInput, EDITOR_PROMPT, FINAL_CHECK, getHumanizePrompt, STRENGTHS, TONES } from "@/lib/humanize-prompt";
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+class GeminiError extends Error {}
 
 type GeminiChunk = {
   candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
@@ -37,9 +39,11 @@ async function* readGemini(body: ReadableStream<Uint8Array>) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { text, tone, strength } = await req.json();
+    const { text, tone, strength, details: rawDetails } = await req.json();
+    const details = typeof rawDetails === "string" ? rawDetails.trim() : "";
     if (typeof text !== "string" || text.trim().split(/\s+/).length < 20) return NextResponse.json({ error: "Please provide at least 20 words." }, { status: 400 });
     if (text.length > 18000) return NextResponse.json({ error: "Please keep the text under 18,000 characters." }, { status: 400 });
+    if (details.length > 2000) return NextResponse.json({ error: "Please keep your details under 2,000 characters." }, { status: 400 });
     const key = process.env.GEMINI_API_KEY;
     if (!key) return NextResponse.json({ error: "The app is not connected to Gemini yet. Add GEMINI_API_KEY in your Vercel environment variables." }, { status: 503 });
 
@@ -49,23 +53,29 @@ export async function POST(req: NextRequest) {
     if (/^gemini-3/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: "low" };
 
     const settings = `Tone: ${TONES.includes(tone) ? tone : "Natural"}\nRewrite strength: ${STRENGTHS[strength] ?? STRENGTHS.Balanced}`;
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: `${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}` }] },
-        contents: [{ role: "user", parts: [{ text }] }],
-        generationConfig,
-      }),
-      signal: AbortSignal.any([req.signal, AbortSignal.timeout(55000)]),
-    });
-    if (!response.ok || !response.body) {
-      const data = await response.json().catch(() => null);
-      return NextResponse.json({ error: data?.error?.message || "Gemini request failed. Check your API key and model setting." }, { status: 502 });
+    const signal = AbortSignal.any([req.signal, AbortSignal.timeout(55000)]);
+    const generate = async (system: string, input: string) => {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: input }] }], generationConfig }),
+        signal,
+      });
+      if (!response.ok || !response.body) {
+        const data = await response.json().catch(() => null);
+        throw new GeminiError(data?.error?.message || "Gemini request failed. Check your API key and model setting.");
+      }
+      return readGemini(response.body);
+    };
+
+    let chunks = await generate(`${await getHumanizePrompt()}\n\n${settings}\n\n${FINAL_CHECK}`, buildInput(text, details));
+    if (strength === "Strong") {
+      let draft = "";
+      for await (const piece of chunks) draft += piece;
+      if (draft.trim()) chunks = await generate(`${EDITOR_PROMPT}\n\n${settings}`, buildInput(text, details, draft.trim()));
     }
 
     // Wait for the first piece of text, so early failures still return a normal JSON error.
-    const chunks = readGemini(response.body);
     const first = await chunks.next();
     if (first.done) return NextResponse.json({ error: "The model returned an empty response. Please try again." }, { status: 502 });
 
@@ -82,6 +92,6 @@ export async function POST(req: NextRequest) {
     });
     return new Response(stream, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" } });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to process the text." }, { status: 500 });
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to process the text." }, { status: error instanceof GeminiError ? 502 : 500 });
   }
 }
